@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Gráfico con filtros dependientes</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+  <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+  <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+  <style>
+    body { background:#111; color:white; font-family:sans-serif; }
+    h2 { text-align:center; }
+    .filters-container { display:flex; justify-content:center; gap:40px; margin-bottom:20px; }
+    .filter-box { text-align:center; width:250px; }
+    /* Select2 modo oscuro */
+    .select2-container--default .select2-selection--single,
+    .select2-container--default .select2-selection--multiple {
+      background-color:#222; border:1px solid #444; color:#fff;
+    }
+    .select2-container--default .select2-selection__rendered { color:#fff !important; }
+    .select2-dropdown { background-color:#222; border:1px solid #444; color:#fff; }
+    .select2-results__option { background-color:#222 !important; color:#fff !important; }
+    .select2-results__option--highlighted { background-color:#222 !important; color:#fff !important; }
+    .select2-results__option[aria-selected="true"] { background-color:#ab4705 !important; color:#fff !important; }
+    .select2-container--default .select2-selection__choice {
+      background-color:#ab4705 !important; border:1px solid #ab4705 !important; color:#fff !important;
+    }
+    .select2-container--default .select2-selection__choice__remove { color:#fff !important; }
+    .select2-container--default .select2-search--dropdown .select2-search__field {
+      background:#222 !important; border:1px solid #444 !important; color:#fff !important;
+    }
+    .select2-container--default .select2-search--inline .select2-search__field { background:#222 !important; color:#fff !important; }
+    .select2-container--default .select2-search--dropdown .select2-search__field::placeholder,
+    .select2-container--default .select2-search--inline .select2-search__field::placeholder { color:#bbb !important; }
+  </style>
+</head>
+<body>
+  <h2>Comparación de armas</h2>
+  <div class="filters-container">
+    <div class="filter-box">
+      <label for="categoriaSelect">Categorías:</label><br>
+      <select id="categoriaSelect" multiple style="width:100%"></select>
+    </div>
+    <div class="filter-box">
+      <label for="nombreSelect">Armas (NOMBRE):</label><br>
+      <select id="nombreSelect" multiple style="width:100%"></select>
+    </div>
+  </div>
+  <canvas id="myChart" width="900" height="450"></canvas>
+
+  <script>
+    const url="https://docs.google.com/spreadsheets/d/e/2PACX-1vQsxXwENEa_1qSfCm9z_lY1ObgG82GrDZCNlIDlXlTGIUPOYYbkTbSkIGFJSUwNfqWIfjTdRR8Z15Yx/pub?gid=2140158358&single=true&output=csv";
+
+    let chart,allData=[],lastCSV="",colorMap={},colorIndex=0;
+    const colorPalette=["#e6194b","#3cb44b","#ffe119","#4363d8","#f58231","#911eb4","#46f0f0","#f032e6","#bcf60c","#fabebe","#008080","#e6beff","#9a6324","#fffac8","#800000","#aaffc3","#808000","#ffd8b1","#000075","#808080"];
+    function getColorForWeapon(name){ if(!colorMap[name]){ colorMap[name]=colorPalette[colorIndex % colorPalette.length]; colorIndex++; } return colorMap[name]; }
+    const verticalLinePlugin={ id:'verticalLine', afterDraw:(chart)=>{ if(chart.tooltip?._active && chart.tooltip._active.length){ const ctx=chart.ctx; const x=chart.tooltip._active[0].element.x; const topY=chart.scales.y.top; const bottomY=chart.scales.y.bottom; ctx.save(); ctx.beginPath(); ctx.moveTo(x,topY); ctx.lineTo(x,bottomY); ctx.lineWidth=1; ctx.strokeStyle="rgba(255,255,255,0.5)"; ctx.stroke(); ctx.restore(); } } };
+
+    function renderChart(filteredData){
+      if(!chart){
+        const ctx=document.getElementById('myChart').getContext('2d');
+        chart=new Chart(ctx,{
+          type:'line',
+          data:{labels:[],datasets:[]},
+          options:{
+            responsive:true,animation:false,
+            plugins:{
+              legend:{display:false},
+              tooltip:{mode:'index',intersect:false,backgroundColor:"#222",titleColor:"#fff",bodyColor:"#fff",borderColor:"#555",borderWidth:1},
+              title:{display:true,text:'Simulación de distancia (0-90m)',color:"white"}
+            },
+            interaction:{mode:'index',intersect:false},
+            scales:{
+              x:{
+                title:{display:true,text:'Rango (m)',color:"white"},
+                ticks:{
+                  color:"white",
+                  maxRotation:0,
+                  minRotation:0,
+                  callback:function(value){ 
+                    const label=this.getLabelForValue(value);
+                    return (parseInt(label)%10===0)?label:"";
+                  }
+                },
+                grid:{
+                  color:function(context){
+                    const label=context.tick.label;
+                    return (label && parseInt(label)%10===0)?"rgba(255,255,255,0.1)":"transparent";
+                  }
+                }
+              },
+              y:{
+                title:{display:true,text:'Tiempo (ms)',color:"white"},
+                ticks:{color:"white"},
+                grid:{color:"rgba(255,255,255,0.1)"}
+              }
+            }
+          },
+          plugins:[verticalLinePlugin]
+        });
+      }
+
+      if(filteredData.length===0){
+        chart.data.labels=[]; chart.data.datasets=[]; chart.update("none"); return;
+      }
+
+      const labels=Object.keys(filteredData[0]).filter(k=>k.startsWith("m"));
+      chart.data.labels=labels.map(l=>l.replace("m",""));
+      chart.data.datasets=filteredData.map(row=>({
+        label:row["NOMBRE"],
+        data:labels.map(l=>parseFloat(row[l])||null),
+        borderWidth:2,stepped:true,fill:false,
+        borderColor:getColorForWeapon(row["NOMBRE"]),
+        pointRadius:0
+      }));
+      chart.update("none");
+    }
+
+    function filterData(){
+      const categorias=$("#categoriaSelect").val()||[], nombres=$("#nombreSelect").val()||[];
+      let dataFiltered=allData;
+      if(categorias.length>0 && !categorias.includes("ALL")) dataFiltered=dataFiltered.filter(r=>categorias.includes(r["CATEGORIA"]));
+      if(nombres.length>0 && !nombres.includes("ALL")) dataFiltered=dataFiltered.filter(r=>nombres.includes(r["NOMBRE"]));
+      renderChart(dataFiltered);
+    }
+
+    function updateNombreOptions(){
+      const categorias=$("#categoriaSelect").val()||[];
+      let nombresFiltrados=allData;
+      if(categorias.length>0 && !categorias.includes("ALL")) nombresFiltrados=nombresFiltrados.filter(r=>categorias.includes(r["CATEGORIA"]));
+      const nombres=Array.from(new Set(nombresFiltrados.map(r=>r["NOMBRE"]))).sort();
+      const nombreSelect=$("#nombreSelect"), selectedBefore=nombreSelect.val()||[];
+      nombreSelect.empty(); nombreSelect.append(new Option("Todos","ALL"));
+      nombres.forEach(n=>nombreSelect.append(new Option(n,n)));
+      nombreSelect.val(selectedBefore.filter(n=>nombres.includes(n)||n==="ALL")).trigger("change.select2");
+    }
+
+    function loadData(){
+      fetch(url).then(res=>res.text()).then(csv=>{
+        if(csv===lastCSV) return; lastCSV=csv;
+        Papa.parse(csv,{header:true,complete:function(results){
+          allData=results.data.filter(r=>r["NOMBRE"]);
+          if($("#categoriaSelect option").length===0){
+            const categorias=Array.from(new Set(allData.map(r=>r["CATEGORIA"]))).sort();
+            $("#categoriaSelect").append(new Option("Todas","ALL"));
+            categorias.forEach(c=>$("#categoriaSelect").append(new Option(c,c)));
+          }
+          updateNombreOptions(); filterData();
+        }});
+      });
+    }
+
+    $(document).ready(function(){
+      $("#categoriaSelect").select2({theme:"default",closeOnSelect:false,minimumResultsForSearch:0,width:"resolve",placeholder:"Buscar..."}).on("change",function(){updateNombreOptions();filterData();});
+      $("#nombreSelect").select2({theme:"default",closeOnSelect:false,minimumResultsForSearch:0,width:"resolve",placeholder:"Buscar..."}).on("change",filterData);
+      loadData(); setInterval(loadData,30000);
+    });
+  </script>
+</body>
+</html>
